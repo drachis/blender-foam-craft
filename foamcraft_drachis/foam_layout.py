@@ -378,8 +378,10 @@ def _leader_start(centre, rotation, hw, hh, p, gap):
             edge[1] + (p[1] - edge[1]) / rest * gap)
 
 
-def _place_outside(label, anchor, owner, grid, sheet, outline_rings, size):
-    width, height = sheet
+def _place_outside(label, anchor, owner, grid, bounds, outline_rings, size):
+    """`bounds` (x0, y0, x1, y1): where the label may go -- the page, or
+    the stock board its piece is cut from (`layout_labels`' `regions`)."""
+    x0, y0, x1, y1 = bounds
     body = _body(label.text)
     for gap_em in OUTSIDE_GAPS_EM:
         for fraction in FRACTIONS:
@@ -399,7 +401,7 @@ def _place_outside(label, anchor, owner, grid, sheet, outline_rings, size):
                 centre = (p[0] + d[0] * reach, p[1] + d[1] * reach)
                 quad = _quad(centre[0], centre[1], size, text, rot)
                 bb = _bbox(quad)
-                if bb[0] < 0 or bb[1] < 0 or bb[2] > width or bb[3] > height:
+                if bb[0] < x0 or bb[1] < y0 or bb[2] > x1 or bb[3] > y1:
                     continue
                 if any(_in_rings(corner, outline_rings) for corner in quad):
                     continue
@@ -506,7 +508,8 @@ def fit_piece_names(names, strokes, labels, set_mm, floor_mm):
 
 # --- the pass -----------------------------------------------------------------
 
-def layout_labels(marks, min_label_mm=DEFAULT_MIN_LABEL_MM, report=None):
+def layout_labels(marks, min_label_mm=DEFAULT_MIN_LABEL_MM, report=None,
+                  regions=None):
     """`marks` with every anchored bevel label moved to a clear spot at one
     size per piece, no smaller than `min_label_mm`, or put outside its
     piece on a 'leader'. Pure: reads nothing but its arguments.
@@ -516,6 +519,12 @@ def layout_labels(marks, min_label_mm=DEFAULT_MIN_LABEL_MM, report=None):
     (moved and/or resized inside), 'leader', or 'unplaced' (nothing fitted;
     left where it was, at least `min_label_mm`). Also 'piece_size':
     {piece: size chosen, mm}.
+
+    `regions`, when given, is {piece: (x0, y0, x1, y1)} in sheet mm: a label
+    put outside such a piece stays inside that box as well as the page. It
+    is the stock board the piece is cut from (foam_marks.marks_for_sheet),
+    so a label is printed, and cut out, with its piece -- outside it, a
+    one-file-per-board export would crop it off (asked for 2026-11-19).
     """
     labels = list(marks.labels)
     strokes = list(marks.strokes)
@@ -591,7 +600,15 @@ def layout_labels(marks, min_label_mm=DEFAULT_MIN_LABEL_MM, report=None):
     # Pass 2: the other pieces, whole, in a geometric order.
     todo = sorted((p for p in pieces if p not in kept_pieces),
                   key=lambda p: min(geometric(li) for li in pieces[p]))
-    sheet = (marks.width_mm, marks.height_mm)
+    page = (0.0, 0.0, marks.width_mm, marks.height_mm)
+    regions = regions or {}
+
+    def bounds_of(piece):
+        box = regions.get(piece)
+        if box is None:
+            return page
+        return (max(page[0], box[0]), max(page[1], box[1]),
+                min(page[2], box[2]), min(page[3], box[3]))
     placed = {}
     for piece in todo:
         members = sorted(pieces[piece], key=geometric)
@@ -614,8 +631,8 @@ def layout_labels(marks, min_label_mm=DEFAULT_MIN_LABEL_MM, report=None):
             if ok:
                 for li in failed:
                     got = _place_outside(labels[li], labels[li].anchor,
-                                         owner_of[li], grid, sheet,
-                                         outline_rings, z)
+                                         owner_of[li], grid,
+                                         bounds_of(piece), outline_rings, z)
                     if got is None:
                         if not last:
                             ok = False

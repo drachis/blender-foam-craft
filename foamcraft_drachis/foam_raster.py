@@ -817,6 +817,15 @@ class FOAMCRAFT_DRACHIS_OT_export_pattern_image(bpy.types.Operator,
         name="Size", description="Longest edge of the image",
         default=4096, min=1, soft_min=64, soft_max=MAX_PIXELS,
         subtype='PIXEL')
+    stock_sheets: bpy.props.BoolProperty(
+        name="One File per Stock Sheet", default=True,
+        description="Write each stock sheet the pieces are packed on as its "
+                    "own image (_sheet1, _sheet2..), the board outlined at "
+                    "true size, and its pages after it when Pages is on. "
+                    "Off, on one sheet, or with any piece on no sheet, the "
+                    "whole pattern is one image")
+    # Filled in by invoke (foam_export.stock_estimate).
+    estimate: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     # ExportHelper reads this to name the file and to correct its extension
     # as the format changes in the file browser.
@@ -829,7 +838,14 @@ class FOAMCRAFT_DRACHIS_OT_export_pattern_image(bpy.types.Operator,
         obj = context.active_object
         return obj is not None and obj.type == 'MESH'
 
+    def invoke(self, context, event):
+        from . import foam_export
+        self.estimate = foam_export.ESTIMATE_SEP.join(
+            foam_export.stock_estimate(context))
+        return ExportHelper.invoke(self, context, event)
+
     def draw(self, context):
+        from . import foam_export
         layout = self.layout
         layout.use_property_split = True
         layout.prop(self, "file_format")
@@ -839,6 +855,8 @@ class FOAMCRAFT_DRACHIS_OT_export_pattern_image(bpy.types.Operator,
         else:
             layout.prop(self, "size")
         layout.prop(self, "pages")
+        layout.prop(self, "stock_sheets")
+        foam_export.draw_estimate(layout, self.estimate)
 
     def execute(self, context):
         if self.pages != 'NONE' and self.resolution_mode != 'DPI':
@@ -857,18 +875,32 @@ class FOAMCRAFT_DRACHIS_OT_export_pattern_image(bpy.types.Operator,
             self.report({'ERROR'}, "No selected mesh has an active UV map. "
                                    "Unwrap it first.")
             return {'CANCELLED'}
+        settings = context.scene.foamcraft_drachis
+        unit = context.scene.unit_settings.scale_length
         with foam_export.SheetSource(objects) as items:
-            marks = foam_marks.build_marks_multi(
-                items, context.scene.foamcraft_drachis,
-                context.scene.unit_settings.scale_length)
+            if self.stock_sheets:
+                marks, stock, use = foam_marks.stock_pages(items, settings,
+                                                           unit)
+            else:
+                marks, stock, use = foam_marks.build_marks_multi(
+                    items, settings, unit), [], None
+        targets = (foam_export.stock_page_paths(path, stock) if stock
+                   else [(path, marks)])
         try:
-            info = render_marks(
-                marks, path, size=self.size, file_format=self.file_format,
+            infos = [render_marks(
+                marks_k, path_k, size=self.size,
+                file_format=self.file_format,
                 dpi=self.dpi if self.resolution_mode == 'DPI' else None,
-                pages=self.pages)
+                pages=self.pages) for path_k, marks_k in targets]
         except (ValueError, OSError) as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
+        info = infos[0]
+        info["page_files"] = [f for i in infos for f in i["page_files"]]
+        foam_export.report_stock(self, use, settings, unit, len(stock))
+        if len(infos) > 1:
+            path = "%d stock sheet images, %s ..." % (len(infos),
+                                                      targets[0][0])
 
         note = ""
         if info["clamped"]:

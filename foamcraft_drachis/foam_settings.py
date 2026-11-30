@@ -265,6 +265,56 @@ class FOAMCRAFT_DRACHIS_PG_panel_settings(bpy.types.PropertyGroup):
     sheet_height: bpy.props.FloatProperty(
         name="Sheet Height", default=1.2, min=0.0,
         subtype='DISTANCE', unit='LENGTH')
+    # Packing onto that stock, and what it costs (foam_stock.py).
+    piece_gap: bpy.props.FloatProperty(
+        name="Piece Gap",
+        description="Space left between pieces, and between a piece and the "
+                    "sheet edge, when packing onto stock sheets. Small wastes "
+                    "less foam; leave enough that the labels stay readable",
+        default=0.003, min=0.0, soft_max=0.05,
+        subtype='DISTANCE', unit='LENGTH', precision=4)
+    stock_rotate: bpy.props.BoolProperty(
+        name="Rotate Pieces", default=True,
+        description="Let packing try turning pieces -- to any angle, and in "
+                    "90 degree steps -- as well as not turning them, keeping "
+                    "whichever uses fewest sheets. Off never turns them")
+    pack_attempts: bpy.props.IntProperty(
+        name="Attempts",
+        description="How many ways to pack before keeping the best. Each "
+                    "rotation choice is tried from the layout as it is, then "
+                    "again from the best result so far. More can find a "
+                    "sheet fewer, and takes longer",
+        default=6, min=1, soft_max=20)
+    pack_shape: bpy.props.EnumProperty(
+        name="Shape",
+        description="The shape packing fits pieces by (Pack Islands' own "
+                    "Shape Method)",
+        items=[
+            ('CONCAVE', "Exact", "The pieces' real outlines; tightest, and "
+                                 "Pack Islands' default"),
+            ('CONVEX', "Convex Hull", "Each piece's outline with its dents "
+                                      "filled in; faster, looser"),
+            ('AABB', "Bounding Box", "Each piece's bounding rectangle; "
+                                     "fastest, loosest"),
+        ],
+        default='CONCAVE')
+    sheet_price: bpy.props.FloatProperty(
+        name="Price per Sheet",
+        description="What one sheet of stock costs, before tax. Zero hides "
+                    "the cost estimate",
+        default=0.0, min=0.0, soft_max=500.0, precision=2, step=100)
+    tax_rate: bpy.props.FloatProperty(
+        name="Tax", description="Sales tax added to the sheet price",
+        default=0.0, min=0.0, soft_max=30.0, precision=2,
+        subtype='PERCENTAGE')
+    currency: bpy.props.StringProperty(
+        name="Currency", default="$", maxlen=8,
+        description="Symbol printed before prices")
+    show_stock: bpy.props.BoolProperty(
+        name="Stock Sheets", default=True,
+        description="Outline the stock sheets the pieces are packed on, "
+                    "numbered, so you can see which board each piece is cut "
+                    "from. Pieces off every sheet are counted in the panel")
     stretch_tolerance: bpy.props.FloatProperty(
         name="Stretch Tolerance",
         description="How much a piece may distort when flattened before it is "

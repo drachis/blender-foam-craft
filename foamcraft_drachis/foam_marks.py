@@ -1711,6 +1711,190 @@ def _scale_strip(sheet_width, top_y):
 
 
 # ---------------------------------------------------------------------------
+# Stock sheets on paper (foam_stock decides where the sheets are).
+#
+# One file per stock sheet is the whole sheet's marks cropped to that
+# board, not a sheet rebuilt from that board's pieces: piece names and seam
+# numbers are numbered across the whole pattern, and a seam whose two
+# pieces landed on different boards has to read the same number on both.
+
+STOCK_FONT_MM = 4.0
+STOCK_COLOR = (0.55, 0.55, 0.55)
+
+
+def stock_usage(sheet, parts, settings, scale_length=1.0):
+    """(Stock, Usage, [(part index, island index, sheet or None), ...]) for
+    a built sheet, or (None, None, []) when no stock size is set."""
+    from . import foam_stock
+    stock = foam_stock.stock_in_uv(settings.sheet_width,
+                                   settings.sheet_height, sheet.scale,
+                                   scale_length)
+    if stock is None:
+        return None, None, []
+    where, boxes = [], []
+    for pi, part in enumerate(parts):
+        for ii, isl in enumerate(part.islands):
+            box = foam_stock.island_box(isl.faces, part.item.uv_layer)
+            boxes.append(box)
+            where.append((pi, ii, foam_stock.sheet_of(box, stock)))
+    return stock, foam_stock.usage(boxes, stock), where
+
+
+def _stock_windows(sheet, stock, ks):
+    """{k: (x0, y0, x1, y1)}: stock sheet k's board in sheet mm."""
+    out = {}
+    for k in ks:
+        u0, v0, u1, v1 = stock.rect(k)
+        a = sheet.to_sheet(Vector((u0, v1)))
+        b = sheet.to_sheet(Vector((u1, v0)))
+        out[k] = (float(a.x), float(a.y), float(b.x), float(b.y))
+    return out
+
+
+def stock_regions(sheet, parts, settings, scale_length=1.0):
+    """{island ordinal: board (x0, y0, x1, y1) in sheet mm} for every
+    piece that is on a stock sheet -- where `foam_layout.layout_labels`
+    keeps that piece's outside labels.
+
+    Empty unless the layout is a packed one, every piece on a board: in a
+    layout nobody has packed, a few pieces that happen to sit inside board
+    1's rectangle are not being cut from it, and hemming their labels in by
+    an outline nobody drew would only move them for nothing."""
+    stock, use, where = stock_usage(sheet, parts, settings, scale_length)
+    if stock is None or not use.count or use.off_sheet:
+        return {}
+    windows = _stock_windows(sheet, stock, use.sheets)
+    return {parts[pi].islands[ii].ordinal: windows[k]
+            for pi, ii, k in where if k is not None}
+
+
+def _shopping_line(sheet, parts, settings, scale_length):
+    """The shopping-list line for this sheet's pieces, or '' -- only once a
+    price is set, so a sheet nobody is costing carries no extra text, and
+    only when every piece is on a stock sheet, since a count that leaves
+    pieces out is not one to shop by."""
+    if getattr(settings, "sheet_price", 0.0) <= 0.0:
+        return ""
+    from . import foam_stock
+    _stock, use, _where = stock_usage(sheet, parts, settings, scale_length)
+    if use is None or not use.count or use.off_sheet:
+        return ""
+    return foam_stock.shopping_line(use.count, settings, scale_length)
+
+
+def _shopping_label(text, top_y):
+    """The shopping line, left-aligned under the ruler's numbers."""
+    y = top_y + RULER_GAP_MM + INCH_MM + RULER_FONT_MM * 3.2
+    half = len(text) * RULER_FONT_MM * GLYPH_ADVANCE_EM / 2
+    return Label('ruler', MARGIN_MM + half, y, RULER_FONT_MM, text, BLACK,
+                 'baseline')
+
+
+def _anchor_point(points):
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    return ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+
+
+def _nearest(point, windows):
+    """Key of the window (x0, y0, x1, y1) nearest `point`; 0 inside."""
+    x, y = point
+    best, best_d = None, None
+    for key, (x0, y0, x1, y1) in windows.items():
+        dx = max(x0 - x, 0.0, x - x1)
+        dy = max(y0 - y, 0.0, y - y1)
+        d = dx * dx + dy * dy
+        if best_d is None or d < best_d:
+            best, best_d = key, d
+    return best
+
+
+def _moved(points, dx, dy):
+    return tuple((x + dx, y + dy) for x, y in points)
+
+
+def _moved_anchor(anchor, dx, dy):
+    if anchor is None:
+        return None
+    return anchor._replace(run=_moved(anchor.run, dx, dy),
+                           rings=tuple(_moved(r, dx, dy)
+                                       for r in anchor.rings))
+
+
+def stock_pages(items, settings, scale_length=1.0):
+    """(whole Marks, [(sheet index, Marks), ...], Usage or None).
+
+    The pages are empty -- and the caller writes the whole sheet as it
+    always has -- unless the layout is packed onto two or more boards:
+    every piece on one (a piece off them all would be on no page), and more
+    than one in use (a single board's pieces are the whole sheet already,
+    and the file keeps the name it was given).
+
+    Each page is one board: its pieces and every mark of theirs, moved so
+    the board's corner sits a margin in from the page's, its outline
+    dashed, its name and the stock above it, and the ruler (with the
+    shopping line when priced) below. A mark goes to the board nearest it,
+    so a label laid outside its piece still travels with the piece.
+    """
+    from . import foam_stock
+    sheet, parts = _layout_sheet(items, settings, scale_length)
+    whole = marks_for_sheet(sheet, parts, settings, scale_length)
+    stock, use, _where = stock_usage(sheet, parts, settings, scale_length)
+    if stock is None or use.off_sheet or use.count < 2:
+        return whole, [], use
+
+    windows = _stock_windows(sheet, stock, use.sheets)
+
+    out = {k: ([], [], []) for k in windows}
+    for f in whole.fills:
+        out[_nearest(_anchor_point(f.rings[0]), windows)][0].append(f)
+    for s in whole.strokes:
+        if s.kind != 'ruler':
+            out[_nearest(_anchor_point(s.points), windows)][1].append(s)
+    for l in whole.labels:
+        if l.kind != 'ruler':
+            out[_nearest((l.x, l.y), windows)][2].append(l)
+
+    name = foam_stock.stock_name(settings, scale_length)
+    shopping = _shopping_line(sheet, parts, settings, scale_length)
+    pages = []
+    for k in use.sheets:
+        x0, y0, x1, y1 = windows[k]
+        w, h = x1 - x0, y1 - y0
+        dx, dy = MARGIN_MM - x0, MARGIN_MM - y0
+        fills, strokes, labels = out[k]
+        fills = [f._replace(rings=tuple(_moved(r, dx, dy) for r in f.rings))
+                 for f in fills]
+        strokes = [s._replace(points=_moved(s.points, dx, dy),
+                              anchor=_moved_anchor(s.anchor, dx, dy))
+                   for s in strokes]
+        labels = [l._replace(x=l.x + dx, y=l.y + dy,
+                             anchor=_moved_anchor(l.anchor, dx, dy))
+                  for l in labels]
+        m = MARGIN_MM
+        strokes.append(Stroke('stock', ((m, m), (m + w, m), (m + w, m + h),
+                                        (m, m + h)), True, 0.3, STOCK_COLOR,
+                              (4.0, 2.0)))
+        title = f"Sheet {k + 1}: {name}"
+        labels.append(Label('stock', m + len(title) * STOCK_FONT_MM
+                            * GLYPH_ADVANCE_EM / 2, m * 0.55, STOCK_FONT_MM,
+                            title, STOCK_COLOR, 'middle'))
+        width, height = w + 2 * m, h + 2 * m
+        if settings.show_scale_ruler:
+            width = max(width, _ruler_strip_width())
+            ruler, ruler_labels = _scale_strip(width, height)
+            strokes += ruler
+            labels += ruler_labels
+            if shopping:
+                labels.append(_shopping_label(shopping, height))
+            height += RULER_STRIP_MM
+        pages.append((k, whole._replace(
+            width_mm=width, height_mm=height, fills=tuple(fills),
+            strokes=tuple(strokes), labels=tuple(labels))))
+    return whole, pages, use
+
+
+# ---------------------------------------------------------------------------
 # Several objects on one sheet, and what each piece is called.
 #
 # The rule for WHICH objects is Export UV Layout's (the operators apply it,
@@ -1979,7 +2163,8 @@ def marks_for_sheet(sheet, parts, settings, scale_length=1.0, layout=True,
         from .foam_layout import DEFAULT_MIN_LABEL_MM, layout_labels
         marks = layout_labels(
             marks, float(getattr(settings, 'min_label_mm',
-                                 DEFAULT_MIN_LABEL_MM)))
+                                 DEFAULT_MIN_LABEL_MM)),
+            regions=stock_regions(sheet, parts, settings, scale_length))
     return marks
 
 
@@ -2194,6 +2379,9 @@ def _sheet_marks(sheet, parts, settings, scale_length, bevel_out=None,
     ruler, ruler_labels = [], []
     if settings.show_scale_ruler:
         ruler, ruler_labels = _scale_strip(total_width, sheet.height)
+        line = _shopping_line(sheet, parts, settings, scale_length)
+        if line:
+            ruler_labels.append(_shopping_label(line, sheet.height))
 
     # Sequence order is the sheet's paint order, group by group.
     return Marks(

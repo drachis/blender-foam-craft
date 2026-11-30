@@ -21,6 +21,7 @@ import bpy
 import bmesh
 
 from . import foam_angle_core as core  # noqa: F401  (kept for importers)
+from .foam_marks import stock_pages
 from .foam_marks import (build_marks, build_marks_multi, scale_warnings,
                          SheetItem, object_prefix, mirror_planes)
 
@@ -200,6 +201,12 @@ def svg_from_marks(marks):
     rest.sort(key=lambda item: item[0])
     ruler_els += [el for _, el in rest]
 
+    # A stock-sheet page (foam_marks.stock_pages): the board's dashed
+    # outline and its name. Only on such a page, so a whole-sheet file is
+    # unchanged.
+    stock_els = ([_polygon(s) for s in strokes_of('stock')]
+                 + [_text(l) for l in labels_of('stock')])
+
     def group(gid, elements):
         body = "\n".join(elements)
         return f'<g id="{gid}">\n{body}\n</g>'
@@ -229,6 +236,7 @@ def svg_from_marks(marks):
         group("numbers", number_els),
         group("heatform", heat_els),
         group("ruler", ruler_els),
+        *([group("stock", stock_els)] if stock_els else []),
         "</svg>",
     ]
     return "\n".join(lines)
@@ -303,6 +311,63 @@ class SheetSource:
         return False
 
 
+STOCK_SHEETS_DESCRIPTION = (
+    "Write each stock sheet the pieces are packed on as its own file "
+    "(_sheet1, _sheet2..), the board outlined at true size. Off, on one "
+    "sheet, or with any piece on no sheet, the whole pattern is one file")
+
+
+def stock_estimate(context):
+    """What the export dialog says the pattern needs, worked out once when
+    the dialog opens (foam_stock.estimate_lines)."""
+    from . import foam_stock
+    objects = export_objects(context)
+    if not objects:
+        return []
+    s = context.scene.foamcraft_drachis
+    unit = context.scene.unit_settings.scale_length
+    with SheetSource(objects) as items:
+        if not items:
+            return []
+        use = foam_stock.usage_of_items(items, s, unit)
+    return foam_stock.estimate_lines(use, s, unit)
+
+
+ESTIMATE_SEP = "|"
+
+
+def draw_estimate(layout, text):
+    """The estimate box; `text` is stock_estimate's lines, joined by
+    ESTIMATE_SEP (a string property holds them between invoke and draw)."""
+    lines = [l for l in text.split(ESTIMATE_SEP) if l]
+    if not lines:
+        return
+    box = layout.box()
+    col = box.column(align=True)
+    col.label(text="Stock", icon='FUND')
+    for line in lines:
+        col.label(text=line)
+
+
+def stock_page_paths(path, pages):
+    """[(path, marks)] for stock pages: `<stem>_sheet<n><ext>`."""
+    import os
+    stem, ext = os.path.splitext(path)
+    return [(f"{stem}_sheet{k + 1}{ext}", marks) for k, marks in pages]
+
+
+def report_stock(op, use, settings, unit, n_pages):
+    from . import foam_stock
+    if use is None or not use.count:
+        return
+    if use.off_sheet:
+        op.report({'WARNING'},
+                  f"{use.off_sheet} piece(s) are on no stock sheet, so the "
+                  "pattern was written whole; Pack Into Sheets to split it")
+        return
+    op.report({'INFO'}, foam_stock.shopping_line(use.count, settings, unit))
+
+
 def _rgba_to_hex(rgba):
     r, g, b = (int(max(0, min(1, c)) * 255) for c in rgba[:3])
     return f"#{r:02x}{g:02x}{b:02x}"
@@ -318,14 +383,26 @@ class FOAMCRAFT_DRACHIS_OT_export_panel_pattern(bpy.types.Operator):
     filepath: bpy.props.StringProperty(name="File Path", subtype='FILE_PATH',
                                        options={'SKIP_SAVE'})
     filter_glob: bpy.props.StringProperty(default="*.svg", options={'HIDDEN'})
+    stock_sheets: bpy.props.BoolProperty(
+        name="One File per Stock Sheet", default=True,
+        description=STOCK_SHEETS_DESCRIPTION)
+    # Filled in by invoke; a property rather than an attribute so the file
+    # browser's draw is sure to see it.
+    estimate: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
         return context.active_object is not None and context.active_object.type == 'MESH'
 
     def invoke(self, context, event):
+        self.estimate = ESTIMATE_SEP.join(stock_estimate(context))
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "stock_sheets")
+        draw_estimate(layout, self.estimate)
 
     def execute(self, context):
         # Every object Export UV Layout would take, overlaid on one sheet --
@@ -337,22 +414,32 @@ class FOAMCRAFT_DRACHIS_OT_export_panel_pattern(bpy.types.Operator):
                                    "Unwrap it first.")
             return {'CANCELLED'}
         settings = context.scene.foamcraft_drachis
+        unit = context.scene.unit_settings.scale_length
         with SheetSource(objects) as items:
             # Through each world matrix, as the overlay measures, so an
             # object with unapplied scale gets the same angles on paper as
             # on screen.
-            marks = build_marks_multi(
-                items, settings, context.scene.unit_settings.scale_length)
+            if self.stock_sheets:
+                marks, pages, use = stock_pages(items, settings, unit)
+            else:
+                marks, pages, use = build_marks_multi(
+                    items, settings, unit), [], None
         for note in marks.warnings:
             self.report({'WARNING'}, note)
-        svg_text = svg_from_marks(marks)
 
         path = self.filepath
         if not path.lower().endswith(".svg"):
             path += ".svg"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(svg_text)
-        self.report({'INFO'}, f"Wrote foam panel pattern to {path}")
+        written = []
+        for path_k, marks_k in (stock_page_paths(path, pages) if pages
+                                else [(path, marks)]):
+            with open(path_k, "w", encoding="utf-8") as f:
+                f.write(svg_from_marks(marks_k))
+            written.append(path_k)
+        report_stock(self, use, settings, unit, len(pages))
+        self.report({'INFO'}, "Wrote foam panel pattern to "
+                    + (written[0] if len(written) == 1 else
+                       f"{len(written)} files, {written[0]} ..."))
         return {'FINISHED'}
 
 

@@ -113,12 +113,36 @@ line, and a seam running across a piece rather than around it.
 surface from a chosen origin object (or the 3D cursor). Numbers persist, so
 re-running keeps existing ids valid unless you ask for a full renumber.
 
-### 7. Export
+### 7. Pack onto stock sheets
+
+Foam is bought in fixed sheets. In **Stock Sheets**, set the sheet size
+(e.g. `24"` x `48"`), the **Piece Gap** to leave between pieces, and press
+**Pack Into Sheets**. Pieces keep their true size and are packed with
+Blender's own Pack Islands, one sheet at a time, onto as few sheets as it
+takes. Each press tries several ways -- turning pieces to any angle, in 90°
+steps, and not at all, from your layout and again from the best result --
+and keeps whichever uses fewest sheets (**Attempts**; **Rotate Pieces** off
+never turns them). The sheets are outlined and numbered in the UV editor,
+and you can still move pieces between them by hand.
+
+Set **Price per Sheet** and **Tax** under **Cost** for an estimate: the panel
+shows the sheet count and total, the export dialogs show the same, and the
+printed pattern carries one shopping line under the scale ruler, e.g.
+*2 sheets of 24 x 48 in L200, 1/2 in; about $44.90 with 9.5% tax*.
+
+### 8. Export
 
 **File ▸ Export ▸ Foam Panel Pattern (.svg)** writes the flat cut patterns:
 outlines, relief darts, piece numbers and bevel-angle labels. The image export
 is the recommended route to paper; the SVG is the alternative. See
 [Printing the pattern](#printing-the-pattern).
+
+Once the pieces are packed onto two or more stock sheets, both exports write
+**one file per sheet** (`pattern_sheet1`, `pattern_sheet2`, ...): the board at
+true size with a dashed outline, and only its own pieces. Labels set outside
+a piece stay on that piece's board, so cutting the board out of the print
+never crops one. Piece names and seam numbers are the whole pattern's, so a
+seam split across two boards reads the same number on both.
 
 ## Printing the pattern
 
@@ -242,6 +266,8 @@ All in the UV Editor sidebar (<kbd>N</kbd>), **FoamCraft** tab, top to bottom:
   the printout: bevel labels, alignment marks, relief darts, piece names,
   sheet and colour. The UV overlay is a preview of the printout; its on/off
   switch is the checkbox in this panel's header.
+- **Stock Sheets** — sheet size, piece gap, Pack Into Sheets, and the cost
+  estimate. Its header checkbox shows or hides the sheet outlines.
 - **Craftability** — Check, a one-line count, and one line per finding (click
   a finding for the explanation and the fix); limits and model size below.
 - **Cut Runs** — foam grade and thickness, and how boundaries split into runs.

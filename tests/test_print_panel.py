@@ -90,8 +90,9 @@ class FakeLayout:
 
 
 PANEL_IDS = (
-    # Top to bottom, as the sidebar shows them (bl_order 0..4).
+    # Top to bottom, as the sidebar shows them (bl_order 0..5).
     "IMAGE_PT_foamcraft_drachis_export",     # Foam Pattern (+ export)
+    "IMAGE_PT_foamcraft_drachis_stock",      # Stock Sheets (pack + cost)
     "IMAGE_PT_foamcraft_drachis_advice",     # Craftability
     "IMAGE_PT_foamcraft_drachis",            # Cut Runs
     "IMAGE_PT_foamcraft_drachis_display",    # On Screen Only
@@ -334,7 +335,7 @@ def test_panels_in_workflow_order():
               for pid in PANEL_IDS]
     # One tab only (2026-11-17): the old paper overlay registered its own
     # "Fold Angles" tab and read as a second plugin. Every sidebar panel this
-    # add-on registers sits in FoamCraft, and there are exactly five.
+    # add-on registers sits in FoamCraft, and there are exactly six (Stock Sheets added 2026-11-19).
     ours = [cls for cls in bpy.types.Panel.__subclasses__()
             if "foamcraft_drachis" in cls.__module__
             and getattr(cls, "bl_region_type", "") == 'UI']
@@ -343,7 +344,7 @@ def test_panels_in_workflow_order():
             "checks": {"strictly_increasing": orders == sorted(orders)
                        and len(set(orders)) == len(orders),
                        "one_tab": categories == ["FoamCraft"],
-                       "five_panels": len(ours) == len(PANEL_IDS),
+                       "one_panel_each": len(ours) == len(PANEL_IDS),
                        "no_fold_angles_panel":
                            not hasattr(bpy.types, "IMAGE_PT_fold_angle_overlay")}}
 

@@ -545,6 +545,12 @@ what exists so far:
   order-dependent T-junction spurs are both fixed and covered by
   `tests/test_gp_junctions.py`; the near-miss (non-touching) junction case is
   still open.
+- [RESEARCH_pack_islands_subset.md](RESEARCH_pack_islands_subset.md) --
+  how Pack Into Sheets makes `uv.pack_islands` move some pieces and not
+  others. Selecting a subset tears pieces (half-selected UVs; Blender 5's
+  stale sync-mode UV selection; vertex-mode flush), and LOCKED pins stay in
+  as obstacles mapped into the custom region. **Hiding** the placed pieces
+  works. Covered by `tests/test_sheet_pack.py`.
 - [DESIGN_element_ordering.md](DESIGN_element_ordering.md) -- carry ordered
   sequences, the way Blender's own add-ons do (not one puts a BMesh element in
   a set). **Done 2026-11-09:** `uv_islands` returns lists of faces in table

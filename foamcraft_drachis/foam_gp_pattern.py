@@ -2240,7 +2240,7 @@ class IMAGE_PT_foamcraft_drachis_pattern(bpy.types.Panel):
     bl_category = "FoamCraft"
     bl_label = "Pattern from Strokes"
     # Last: an alternative way to arrive at the UVs, which most work skips.
-    bl_order = 4
+    bl_order = 5
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):

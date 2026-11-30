@@ -134,7 +134,8 @@ class _OverlayCache:
 
     __slots__ = ("signature", "runs", "island_labels", "stretch_islands",
                  "align_ticks", "align_labels", "bevel_marks",
-                 "run_end_marks", "angle_font_mm", "number_font_mm")
+                 "run_end_marks", "angle_font_mm", "number_font_mm",
+                 "stock_rects", "stock_usage", "stock_by_area")
 
     def __init__(self):
         self.signature = None
@@ -158,6 +159,13 @@ class _OverlayCache:
         # The sheet's set Number Size in mm, which a cached name's size_mm
         # is drawn against, as bevel labels are against angle_font_mm.
         self.number_font_mm = 0.0
+        # Stock sheets (foam_stock): an outline per sheet up to the last
+        # one in use, as (u0, v0, u1, v1, label); which sheets the pieces
+        # are on and how many are on none; and the fewest sheets their area
+        # could possibly fill. Read by the draw and by the panel's estimate.
+        self.stock_rects = []
+        self.stock_usage = None
+        self.stock_by_area = 0
 
 
 _cache = _OverlayCache()
@@ -242,6 +250,10 @@ _SIGNATURE_EXEMPT = frozenset({
     "pattern_source", "gp_object", "origin_object",
     # Where the log is written; draws nothing.
     "log_level",
+    # Read by the Pack Into Sheets operator and the cost line in the panel,
+    # which works its sum out from the cached sheet count; nothing drawn.
+    "piece_gap", "stock_rotate", "sheet_price", "tax_rate", "currency",
+    "pack_attempts", "pack_shape",
 })
 
 
@@ -745,6 +757,8 @@ def _rebuild(pairs, s):
                                                   s.overlay_scale))
                              if any(part.islands for part in parts) else 0.0)
     _cache.run_end_marks = run_end_marks
+    stock = _stock_layout(sheet, parts, s)
+    _cache.stock_rects, _cache.stock_usage, _cache.stock_by_area = stock
     # Heat forming is a property of a piece, not of a single cut: either some
     # seam on it is too steep to saw, or the piece will not lie flat at all.
     # Marking every affected run cluttered the sheet without telling the user
@@ -769,6 +783,34 @@ def _rebuild(pairs, s):
             min_len=min(lengths) if lengths else 0.0,
             max_len=max(lengths) if lengths else 0.0,
             min_run_length=s.min_run_length))
+
+
+def _stock_layout(sheet, parts, s):
+    """Stock sheet outlines and usage for the sheet's pieces; see
+    _OverlayCache. Plain data only."""
+    from . import foam_marks as fm
+    from . import foam_stock
+    islands = [(isl.faces, part.item.uv_layer)
+               for part in parts for isl in part.islands]
+    if not islands:
+        return [], None, 0
+    unit = _scale_length(s)
+    stock = foam_stock.stock_in_uv(s.sheet_width, s.sheet_height,
+                                   sheet.scale, unit)
+    if stock is None:
+        return [], None, 0
+    use = foam_stock.usage(
+        [foam_stock.island_box(faces, layer) for faces, layer in islands],
+        stock)
+    # Piece area in Blender units squared, through the sheet's one scale.
+    bu_per_uv = sheet.scale / (unit * 1000.0)
+    area = sum(fm._face_uv_area(f, layer)
+               for faces, layer in islands for f in faces) * bu_per_uv ** 2
+    by_area = foam_stock.sheets_by_area(area, s.sheet_width, s.sheet_height)
+    last = use.sheets[-1] if use.sheets else 0
+    rects = [tuple(float(c) for c in stock.rect(k)) + (f"Sheet {k + 1}",)
+             for k in range(last + 1)]
+    return rects, use, by_area
 
 
 _dirty = True
@@ -1219,6 +1261,11 @@ def draw_callback():
             for p, q in zip(pts, pts[1:]):
                 bucket.extend([p, q])
 
+    # Boards first, so every mark is drawn over them.
+    if s.show_stock and _cache.stock_rects:
+        _draw_stock(view, angle_px, s)
+        blf.size(font_id, angle_px)
+
     _draw_lines(segments, max(1.0, scale))
 
     if tick_marks:
@@ -1295,6 +1342,28 @@ def draw_callback():
             blf.position(font_id, x - width / 2, y - height / 2, 0)
             blf.color(font_id, *color)
             blf.draw(font_id, text)
+
+
+def _draw_stock(view, angle_px, s):
+    """Outline each stock sheet and name it above its top-left corner.
+    Cached UV floats only."""
+    color = (0.55, 0.55, 0.55, 0.9)
+    pts = []
+    corners = []
+    for u0, v0, u1, v1, label in _cache.stock_rects:
+        quad = [view.view_to_region(u, v, clip=False)
+                for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+        if not all(abs(c) < 1e6 for q in quad for c in q):
+            continue
+        for a, b in zip(quad, quad[1:] + quad[:1]):
+            pts.extend([a, b])
+        corners.append((quad[3], label))
+    _draw_lines({color: pts}, 1.5)
+    blf.size(0, angle_px)
+    blf.color(0, *color)
+    for (x, y), label in corners:
+        blf.position(0, x, y + angle_px * 0.4, 0)
+        blf.draw(0, label)
 
 
 class FOAMCRAFT_DRACHIS_OT_refresh_overlay(bpy.types.Operator):
@@ -1536,12 +1605,98 @@ class IMAGE_PT_foamcraft_drachis_export(bpy.types.Panel):
             sub.prop(s, "heat_form_color")
 
 
+class IMAGE_PT_foamcraft_drachis_stock(bpy.types.Panel):
+    """The foam boards the pieces are cut from: their size, packing onto
+    them with Blender's Pack Islands, and what they cost (foam_stock)."""
+    bl_space_type = 'IMAGE_EDITOR'
+    bl_region_type = 'UI'
+    bl_category = "FoamCraft"
+    bl_label = "Stock Sheets"
+    bl_order = 1
+
+    def draw_header(self, context):
+        s = _settings(context)
+        if s is not None:
+            self.layout.prop(s, "show_stock", text="")
+
+    def draw(self, context):
+        from . import foam_stock
+        layout = self.layout
+        s = _settings(context)
+        if s is None:
+            layout.label(text="FoamCraft settings unavailable", icon='ERROR')
+            return
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        col = layout.column(align=True)
+        col.prop(s, "sheet_width", text="Sheet Width")
+        col.prop(s, "sheet_height", text="Height")
+        col = layout.column()
+        col.prop(s, "piece_gap")
+        col.prop(s, "stock_rotate")
+        col.prop(s, "pack_attempts")
+        col.prop(s, "pack_shape")
+        row = layout.row()
+        row.scale_y = 1.4
+        row.operator("foamcraft_drachis.pack_sheets", icon='UV_ISLANDSEL')
+        # Which way won the last press, so a surprising result can be
+        # told apart from a packer that had no better choice.
+        if foam_stock.last_attempts:
+            best = min(foam_stock.last_attempts, key=lambda a: a.score())
+            note = layout.row()
+            note.enabled = False
+            note.label(text=f"Best of {len(foam_stock.last_attempts)}: "
+                            f"{best.variant}, {best.start}")
+
+        unit = context.scene.unit_settings.scale_length or 1.0
+        use = _cache.stock_usage
+        box = layout.column(align=True)
+        if use is not None:
+            if use.count:
+                box.label(text=foam_stock.shopping_line(use.count, s, unit)
+                          .split(foam_stock.COST_SEP)[0], icon='CHECKMARK'
+                          if not use.off_sheet else 'NONE')
+            if not use.count:
+                # Nothing packed yet: every piece is "off" every sheet, which
+                # is not a fault worth an error icon.
+                box.label(text="Not packed yet", icon='INFO')
+            elif use.off_sheet:
+                box.label(text=f"{use.off_sheet} piece(s) not on a sheet",
+                          icon='ERROR')
+            if _cache.stock_by_area:
+                sub = box.row()
+                sub.enabled = False
+                noun = "sheet" if _cache.stock_by_area == 1 else "sheets"
+                sub.label(text=f"At least {_cache.stock_by_area} {noun} "
+                               "by area")
+
+        body = _section(layout, "fc_stock_cost", "Cost", settings=s,
+                        default_closed=False)
+        if body:
+            body.prop(s, "sheet_price")
+            body.prop(s, "tax_rate")
+            body.prop(s, "currency")
+            n = use.count if use is not None else 0
+            if n and s.sheet_price > 0.0:
+                sub, tax, total = foam_stock.cost(n, s.sheet_price,
+                                                  s.tax_rate)
+                col = body.column(align=True)
+                col.use_property_split = False
+                col.label(text=f"{n} x {foam_stock.fmt_money(s, s.sheet_price)}"
+                               f" = {foam_stock.fmt_money(s, sub)}")
+                if s.tax_rate > 0.0:
+                    col.label(text=f"Tax {s.tax_rate:g}%: "
+                                   f"{foam_stock.fmt_money(s, tax)}")
+                col.label(text=f"Total {foam_stock.fmt_money(s, total)}",
+                          icon='FUND')
+
+
 class IMAGE_PT_foamcraft_drachis_advice(bpy.types.Panel):
     bl_space_type = 'IMAGE_EDITOR'
     bl_region_type = 'UI'
     bl_category = "FoamCraft"
     bl_label = "Craftability"
-    bl_order = 1
+    bl_order = 2
 
     def draw(self, context):
         layout = self.layout
@@ -1591,8 +1746,6 @@ class IMAGE_PT_foamcraft_drachis_advice(bpy.types.Panel):
 
         body = _section(layout, "fc_check_limits", "Limits", settings=s)
         if body:
-            body.prop(s, "sheet_width")
-            body.prop(s, "sheet_height")
             body.prop(s, "stretch_tolerance")
             body.prop(s, "min_run_length")
 
@@ -1624,7 +1777,7 @@ class IMAGE_PT_foamcraft_drachis(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = "FoamCraft"
     bl_label = "Cut Runs"
-    bl_order = 2
+    bl_order = 3
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -1655,7 +1808,7 @@ class IMAGE_PT_foamcraft_drachis_display(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = "FoamCraft"
     bl_label = "On Screen Only"
-    bl_order = 3
+    bl_order = 4
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -1728,6 +1881,7 @@ _classes = (
     FOAMCRAFT_DRACHIS_OT_refresh_overlay,
     FOAMCRAFT_DRACHIS_OT_check_craftability,
     IMAGE_PT_foamcraft_drachis_export,
+    IMAGE_PT_foamcraft_drachis_stock,
     IMAGE_PT_foamcraft_drachis_advice,
     IMAGE_PT_foamcraft_drachis,
     IMAGE_PT_foamcraft_drachis_display,

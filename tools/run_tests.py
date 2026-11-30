@@ -104,6 +104,8 @@ TEST_FILES = (
     "tests/test_settings_refresh.py",
     # A capture of the FoamCraft sidebar, for reviewing the panel layout.
     "tests/test_panel_gui.py",
+    # Packing pieces onto stock sheets with Pack Islands, and their cost.
+    "tests/test_sheet_pack.py",
 )
 
 
@@ -130,6 +132,9 @@ GUI_FILES = frozenset({
     "tests/test_settings_refresh.py",
     # Screenshots the sidebar; a background Blender has no sidebar to draw.
     "tests/test_panel_gui.py",
+    # Packs into a Custom Region, which uv.custom_region_set takes in UV
+    # editor pixels; the packer probes and cost arithmetic run either way.
+    "tests/test_sheet_pack.py",
     # NOT tests/test_export_raster.py, though it draws into a GPUOffScreen.
     # A background Blender refuses that at first -- and names the cure in the
     # refusal, gpu.init(). The file probes both and all of it passes headless
